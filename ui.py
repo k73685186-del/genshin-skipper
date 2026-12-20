@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QMainWindow, QPushButton, QSpinBox,
     QVBoxLayout, QWidget,
 )
-from config import ACCENTS, HOTKEY_OPTIONS, SkipperConfig
+from config import ACCENTS, HOTKEY_OPTIONS, SOUND_MODES, SkipperConfig
 from worker import SkipperWorker
 
 
@@ -21,7 +21,7 @@ class SkipperWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("GenshinSkipper • Auto-Skipper [F]")
-        self.setMinimumWidth(450)
+        self.setMinimumWidth(460)
 
         icon_path = _resource_path("icon.ico")
         if os.path.exists(icon_path):
@@ -29,6 +29,7 @@ class SkipperWindow(QMainWindow):
 
         self.config = SkipperConfig()
         self.session_start: float | None = None
+        self._last_rest_left: float = 0.0
 
         self._build_ui()
         self._apply_theme()
@@ -120,7 +121,7 @@ class SkipperWindow(QMainWindow):
         t_heading.setFont(QFont("Segoe UI", 11, QFont.Bold))
         t_layout.addWidget(t_heading, 0, 0, 1, 2)
 
-        self.chk_fast_mode = QCheckBox("Быстрый режим v2.4 (50–80 мс, редкая пауза 80–120 мс)")
+        self.chk_fast_mode = QCheckBox("Быстрый режим (55–85 мс, редкая пауза 80–120 мс)")
         self.chk_fast_mode.setChecked(self.config.fast_burst_mode)
         self.chk_fast_mode.toggled.connect(self._sync_config)
         t_layout.addWidget(self.chk_fast_mode, 1, 0, 1, 2)
@@ -176,7 +177,7 @@ class SkipperWindow(QMainWindow):
         p_layout.setHorizontalSpacing(12)
         p_layout.setVerticalSpacing(10)
 
-        p_heading = QLabel("Управление, распознавание и оформление")
+        p_heading = QLabel("Управление, звук и оформление")
         p_heading.setObjectName("SectionTitle")
         p_heading.setFont(QFont("Segoe UI", 11, QFont.Bold))
         p_layout.addWidget(p_heading, 0, 0, 1, 2)
@@ -191,6 +192,16 @@ class SkipperWindow(QMainWindow):
         self.chk_detect_dialogue.toggled.connect(self._sync_config)
         p_layout.addWidget(self.chk_detect_dialogue, 2, 0, 1, 2)
 
+        self.chk_choices = QCheckBox("Не останавливаться на выборе реплик")
+        self.chk_choices.setChecked(self.config.keep_running_on_choices)
+        self.chk_choices.toggled.connect(self._sync_config)
+        p_layout.addWidget(self.chk_choices, 3, 0, 1, 2)
+
+        self.chk_sound = QCheckBox("Звуковой сигнал при вкл/выкл")
+        self.chk_sound.setChecked(self.config.sound_enabled)
+        self.chk_sound.toggled.connect(self._sync_config)
+        p_layout.addWidget(self.chk_sound, 4, 0, 1, 2)
+
         hotkey_names = list(HOTKEY_OPTIONS.keys())
         self.cmb_start_key = QComboBox()
         self.cmb_start_key.addItems(hotkey_names)
@@ -202,6 +213,10 @@ class SkipperWindow(QMainWindow):
         self.cmb_stop_key.setCurrentText(self.config.hotkey_stop)
         self.cmb_stop_key.currentIndexChanged.connect(self._on_hotkeys_changed)
 
+        self.cmb_sound_mode = QComboBox()
+        self.cmb_sound_mode.addItems(list(SOUND_MODES.keys()))
+        self.cmb_sound_mode.currentIndexChanged.connect(self._sync_config)
+
         self.cmb_theme = QComboBox()
         self.cmb_theme.addItems(["Тёмная", "Светлая"])
         self.cmb_theme.currentIndexChanged.connect(self._on_style_changed)
@@ -210,14 +225,16 @@ class SkipperWindow(QMainWindow):
         self.cmb_accent.addItems(["Синий", "Фиолетовый", "Бирюзовый"])
         self.cmb_accent.currentIndexChanged.connect(self._on_style_changed)
 
-        p_layout.addWidget(QLabel("Кнопка СТАРТ:"), 3, 0)
-        p_layout.addWidget(self.cmb_start_key, 3, 1)
-        p_layout.addWidget(QLabel("Кнопка СТОП:"), 4, 0)
-        p_layout.addWidget(self.cmb_stop_key, 4, 1)
-        p_layout.addWidget(QLabel("Тема оформления:"), 5, 0)
-        p_layout.addWidget(self.cmb_theme, 5, 1)
-        p_layout.addWidget(QLabel("Акцентный цвет:"), 6, 0)
-        p_layout.addWidget(self.cmb_accent, 6, 1)
+        p_layout.addWidget(QLabel("Кнопка СТАРТ:"), 5, 0)
+        p_layout.addWidget(self.cmb_start_key, 5, 1)
+        p_layout.addWidget(QLabel("Кнопка СТОП:"), 6, 0)
+        p_layout.addWidget(self.cmb_stop_key, 6, 1)
+        p_layout.addWidget(QLabel("Сигнал вкл/выкл:"), 7, 0)
+        p_layout.addWidget(self.cmb_sound_mode, 7, 1)
+        p_layout.addWidget(QLabel("Тема оформления:"), 8, 0)
+        p_layout.addWidget(self.cmb_theme, 8, 1)
+        p_layout.addWidget(QLabel("Акцентный цвет:"), 9, 0)
+        p_layout.addWidget(self.cmb_accent, 9, 1)
 
         root.addWidget(pref_card)
 
@@ -237,26 +254,35 @@ class SkipperWindow(QMainWindow):
         self._sync_config()
 
     def _sync_config(self):
+        draft = self.config.snapshot()
         fast = self.chk_fast_mode.isChecked()
-        self.config.fast_burst_mode = fast
+        draft.fast_burst_mode = fast
         self.spin_delay.setEnabled(not fast)
         self.spin_jitter.setEnabled(not fast)
-        self.config.base_delay_ms = self.spin_delay.value()
-        self.config.jitter_ms = self.spin_jitter.value()
-        self.config.hold_ms = self.spin_hold.value()
-        self.config.rest_every_sec = self.spin_rest_every.value()
-        self.config.rest_duration_sec = self.spin_rest_dur.value()
-        self.config.only_when_genshin_active = self.chk_only_genshin.isChecked()
-        self.config.detect_dialogue_ui = self.chk_detect_dialogue.isChecked()
+        draft.base_delay_ms = self.spin_delay.value()
+        draft.jitter_ms = self.spin_jitter.value()
+        draft.hold_ms = self.spin_hold.value()
+        draft.rest_every_sec = self.spin_rest_every.value()
+        draft.rest_duration_sec = self.spin_rest_dur.value()
+        draft.only_when_genshin_active = self.chk_only_genshin.isChecked()
+        draft.detect_dialogue_ui = self.chk_detect_dialogue.isChecked()
+        draft.keep_running_on_choices = self.chk_choices.isChecked()
+        draft.sound_enabled = self.chk_sound.isChecked()
+        draft.sound_mode = SOUND_MODES.get(self.cmb_sound_mode.currentText(), "beep")
+        self.cmb_sound_mode.setEnabled(draft.sound_enabled)
+        self.config.update_from(draft)
 
     def _on_hotkeys_changed(self):
-        self.config.hotkey_start = self.cmb_start_key.currentText()
-        self.config.hotkey_stop = self.cmb_stop_key.currentText()
+        draft = self.config.snapshot()
+        draft.hotkey_start = self.cmb_start_key.currentText()
+        draft.hotkey_stop = self.cmb_stop_key.currentText()
+        self.config.update_from(draft)
         self._refresh_hotkey_labels()
 
     def _refresh_hotkey_labels(self):
-        start_name = self.config.hotkey_start
-        stop_name = self.config.hotkey_stop
+        snap = self.config.snapshot()
+        start_name = snap.hotkey_start
+        stop_name = snap.hotkey_stop
         if not self.worker.running_spam:
             self.btn_toggle.setText(f"Старт ({start_name})")
             self.lbl_status.setText(f"На паузе (жми {start_name})")
@@ -267,18 +293,25 @@ class SkipperWindow(QMainWindow):
     def _toggle_topmost(self):
         enabled = self.btn_topmost.isChecked()
         self.btn_topmost.setText("Поверх окон: ВКЛ" if enabled else "Поверх окон: ВЫКЛ")
-        self.setWindowFlag(Qt.WindowStaysOnTopHint, enabled)
-        self.show()
+        handle = self.windowHandle()
+        if handle is not None:
+            handle.setFlag(Qt.WindowStaysOnTopHint, enabled)
+        else:
+            self.setWindowFlag(Qt.WindowStaysOnTopHint, enabled)
+            self.show()
 
     def _on_style_changed(self):
-        self.config.theme = "dark" if self.cmb_theme.currentIndex() == 0 else "light"
+        draft = self.config.snapshot()
+        draft.theme = "dark" if self.cmb_theme.currentIndex() == 0 else "light"
         accent_map = {0: "blue", 1: "violet", 2: "teal"}
-        self.config.accent = accent_map.get(self.cmb_accent.currentIndex(), "blue")
+        draft.accent = accent_map.get(self.cmb_accent.currentIndex(), "blue")
+        self.config.update_from(draft)
         self._apply_theme()
 
     def _apply_theme(self):
-        accent_hex, accent_hover, dark_pill, light_pill = ACCENTS[self.config.accent]
-        if self.config.theme == "dark":
+        snap = self.config.snapshot()
+        accent_hex, accent_hover, dark_pill, light_pill = ACCENTS[snap.accent]
+        if snap.theme == "dark":
             bg, card, border, text, muted = "#131314", "#1E1F20", "#333537", "#E3E3E3", "#9AA0A6"
             pill_bg, sec_bg, btn_fg = dark_pill, "#282A2C", "#0B1426"
         else:
@@ -311,9 +344,7 @@ class SkipperWindow(QMainWindow):
                 background-color: {pill_bg}; border-color: {accent_hex};
                 color: {accent_hex}; font-weight: 600;
             }}
-            QCheckBox {{
-                spacing: 8px;
-            }}
+            QCheckBox {{ spacing: 8px; }}
             QCheckBox::indicator {{
                 width: 17px; height: 17px; border-radius: 5px;
                 border: 1px solid {border}; background-color: {sec_bg};
@@ -332,25 +363,29 @@ class SkipperWindow(QMainWindow):
 
     def _toggle_spam(self):
         if self.worker.running_spam:
-            self.worker.set_spam_active(False)
+            self.worker.set_spam_active(False, play_cue=True)
             self._on_stopped_ui()
         else:
-            self.worker.set_spam_active(True)
+            self.worker.set_spam_active(True, play_cue=True)
             self._on_started_ui()
 
     def _on_started_ui(self):
+        snap = self.config.snapshot()
         self.session_start = time.monotonic()
-        self.btn_toggle.setText(f"РАБОТАЕТ • Стоп: {self.config.hotkey_stop}")
+        self.btn_toggle.setText(f"РАБОТАЕТ • Стоп: {snap.hotkey_stop}")
         self.lbl_status.setText("Активен (поиск / пропуск диалога)")
 
     def _on_stopped_ui(self):
+        snap = self.config.snapshot()
         self.session_start = None
-        self.btn_toggle.setText(f"Старт ({self.config.hotkey_start})")
-        self.lbl_status.setText(f"На паузе (жми {self.config.hotkey_start})")
+        self._last_rest_left = 0.0
+        self.btn_toggle.setText(f"Старт ({snap.hotkey_start})")
+        self.lbl_status.setText(f"На паузе (жми {snap.hotkey_start})")
         self.lbl_meta.setText("Сессия: 00:00 • До отдыха: —")
 
     def _on_worker_status(self, status: str, rest_left: float):
         self.lbl_status.setText(status)
+        self._last_rest_left = rest_left
         sec_total = int(time.monotonic() - self.session_start) if self.session_start else 0
         mm, ss = divmod(sec_total, 60)
         rest_str = f"{rest_left:.0f} с" if self.spin_rest_every.value() > 0 else "выкл"
@@ -361,16 +396,16 @@ class SkipperWindow(QMainWindow):
             return
         sec_total = int(time.monotonic() - self.session_start)
         mm, ss = divmod(sec_total, 60)
-        cur_text = self.lbl_meta.text()
-        if "До отдыха:" in cur_text:
-            tail = cur_text.split("До отдыха:", 1)[1]
-            self.lbl_meta.setText(f"Сессия: {mm:02d}:{ss:02d} • До отдыха:{tail}")
+        rest_str = f"{self._last_rest_left:.0f} с" if self.spin_rest_every.value() > 0 else "выкл"
+        self.lbl_meta.setText(f"Сессия: {mm:02d}:{ss:02d} • До отдыха: {rest_str}")
 
     def _exit_app(self):
+        self.clock_timer.stop()
         self.close()
         QApplication.quit()
 
     def closeEvent(self, event):
+        self.clock_timer.stop()
         self.worker.shutdown()
         self.worker.wait(1000)
         super().closeEvent(event)
